@@ -58,3 +58,13 @@ target_link_options(hypxr_drv_video PRIVATE
     "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/src/shim/hypxr.map")
 set_property(TARGET hypxr_drv_video APPEND PROPERTY LINK_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/src/shim/hypxr.map)
+
+# ---- component 2: the session watcher ----
+add_library(hypxrva_watcher_core STATIC
+    src/watcher/monset.c
+    src/watcher/instance.c
+)
+target_link_libraries(hypxrva_watcher_core PUBLIC hypxrva_common)
+
+add_executable(hypxrva-watcher src/watcher/main.c)
+target_link_libraries(hypxrva-watcher PRIVATE hypxrva_watcher_core)
