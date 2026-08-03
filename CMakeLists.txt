@@ -123,3 +123,7 @@ if(HYPXRVA_RENDER_NODES)
 else()
     message(STATUS "hypxrva: no /dev/dri render node — end-to-end GPU matrix not registered")
 endif()
+
+# ---- install (user-local by default; see install.sh) ----
+install(TARGETS hypxr_drv_video LIBRARY DESTINATION lib/hypxrva)
+install(TARGETS hypxrva-watcher hypxrva-vaprobe RUNTIME DESTINATION bin)
