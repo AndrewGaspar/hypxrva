@@ -68,3 +68,7 @@ target_link_libraries(hypxrva_watcher_core PUBLIC hypxrva_common)
 
 add_executable(hypxrva-watcher src/watcher/main.c)
 target_link_libraries(hypxrva-watcher PRIVATE hypxrva_watcher_core)
+
+# ---- the probe tool (a vainfo that also creates configs/contexts) ----
+add_executable(hypxrva-vaprobe tools/vaprobe.c)
+target_link_libraries(hypxrva-vaprobe PRIVATE PkgConfig::LIBVA_DRM)
