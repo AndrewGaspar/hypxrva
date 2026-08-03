@@ -1,0 +1,14 @@
+/* SPDX-License-Identifier: BSD-3-Clause
+ *
+ * The shim is dlopen'd into other people's processes — Chrome's GPU process,
+ * mpv, ffmpeg, potentially WiVRn. The only symbols it has any business
+ * exporting are the ones libva looks up by name; everything else (our gate,
+ * our logging, whatever a future version links in) stays private, so nothing
+ * here can ever satisfy a host process' relocation by accident.
+ */
+{
+    global:
+        __vaDriverInit_*;
+    local:
+        *;
+};

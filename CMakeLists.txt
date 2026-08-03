@@ -38,3 +38,23 @@ add_library(hypxrva_common STATIC
     src/common/log.c
 )
 target_link_libraries(hypxrva_common PUBLIC Threads::Threads)
+
+# ---- component 1: the libva interposer driver ----
+# Named exactly like a real VA driver so LIBVA_DRIVER_NAME=hypxr finds it.
+add_library(hypxr_drv_video MODULE
+    src/shim/driver.c
+    src/shim/resolve.c
+)
+set_target_properties(hypxr_drv_video PROPERTIES
+    PREFIX ""
+    C_VISIBILITY_PRESET hidden
+)
+target_include_directories(hypxr_drv_video PRIVATE ${LIBVA_INCLUDE_DIRS})
+target_compile_definitions(hypxr_drv_video PRIVATE HYPXRVA_LIBVA_DRIVERDIR="${LIBVA_DRIVERDIR}")
+target_link_libraries(hypxr_drv_video PRIVATE hypxrva_common ${CMAKE_DL_LIBS} Threads::Threads)
+# Export the __vaDriverInit_* ladder and nothing else, including the symbols the
+# static common library drags in.
+target_link_options(hypxr_drv_video PRIVATE
+    "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/src/shim/hypxr.map")
+set_property(TARGET hypxr_drv_video APPEND PROPERTY LINK_DEPENDS
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/shim/hypxr.map)
