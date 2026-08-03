@@ -72,3 +72,54 @@ target_link_libraries(hypxrva-watcher PRIVATE hypxrva_watcher_core)
 # ---- the probe tool (a vainfo that also creates configs/contexts) ----
 add_executable(hypxrva-vaprobe tools/vaprobe.c)
 target_link_libraries(hypxrva-vaprobe PRIVATE PkgConfig::LIBVA_DRM)
+
+# ---- tests ----
+enable_testing()
+
+add_executable(hypxrva_tests
+    tests/tests_main.cpp
+    tests/test_monset.cpp
+    tests/test_gate.cpp
+    tests/test_resolve.cpp
+)
+target_include_directories(hypxrva_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+    ${LIBVA_INCLUDE_DIRS}
+)
+target_sources(hypxrva_tests PRIVATE src/shim/resolve.c)
+target_compile_definitions(hypxrva_tests PRIVATE
+    HYPXRVA_LIBVA_DRIVERDIR="${LIBVA_DRIVERDIR}"
+    HYPXRVA_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/test-tmp"
+)
+target_link_libraries(hypxrva_tests PRIVATE hypxrva_watcher_core)
+
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/test-tmp)
+
+# The gate resolves its flag path once per process, so the two cache regimes are
+# two ctest invocations of the same binary rather than two test cases.
+add_test(NAME hypxrva_tests COMMAND hypxrva_tests --test-case-exclude=*cache-ttl*)
+set_tests_properties(hypxrva_tests PROPERTIES
+    ENVIRONMENT "HYPXRVA_FLAG_PATH=${CMAKE_CURRENT_BINARY_DIR}/test-tmp/flag-uncached;HYPXRVA_CACHE_MS=0")
+
+add_test(NAME hypxrva_tests_cache COMMAND hypxrva_tests --test-case=*cache-ttl*)
+set_tests_properties(hypxrva_tests_cache PROPERTIES
+    ENVIRONMENT "HYPXRVA_FLAG_PATH=${CMAKE_CURRENT_BINARY_DIR}/test-tmp/flag-cached;HYPXRVA_CACHE_MS=200")
+
+# The watcher against a fake compositor: instance resolution, initial sync, the
+# event loop, flag management and relog recovery. No GPU, no live session.
+add_executable(hypxrva_fake_hypr tests/fake_hypr.c)
+
+add_test(NAME hypxrva_watcher_e2e
+         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/watcher-e2e.sh --build-dir ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(hypxrva_watcher_e2e PROPERTIES TIMEOUT 120)
+
+# The end-to-end matrix (shim + real driver + real GPU). Registered only when a
+# render node exists; set HYPXRVA_GPU_TESTS=0 in the environment to skip it.
+file(GLOB HYPXRVA_RENDER_NODES "/dev/dri/renderD*")
+if(HYPXRVA_RENDER_NODES)
+    add_test(NAME hypxrva_gpu_matrix
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/validate.sh --build-dir ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(hypxrva_gpu_matrix PROPERTIES TIMEOUT 300)
+else()
+    message(STATUS "hypxrva: no /dev/dri render node — end-to-end GPU matrix not registered")
+endif()
