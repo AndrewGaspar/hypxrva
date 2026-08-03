@@ -85,29 +85,15 @@ static const char* const* candidates_for_kernel_driver(const char* kdrv) {
 
 static const char* const g_all_candidates[] = {"radeonsi", "iHD", "i965", "r600", "nouveau", "nvidia", "virtio_gpu", NULL};
 
-/* Last-resort directories, used only for what the build-time libva driverdir
- * and the environment did not already name.
- *
- * The `-freeworld` and `-nonfree` siblings are not decoration. Distributions
- * that cannot ship patent-encumbered codecs (Fedora, and everyone downstream of
- * it) install a codec-stripped driver in `dri/` and let a third-party repository
- * drop the full-fat build of the SAME driver, same version, same vendor string,
- * into `dri-freeworld/` — then point libva's driverdir at the list, freeworld
- * first. Search `dri/` first there and you load a driver that quietly has no
- * H.264, no HEVC and no VVC. They are ordered ahead of the plain directory here
- * for the same reason libva orders them that way. */
+/* Last-resort directories, used only for what the build-time libva driverdir and
+ * the environment did not already name. Plain directories only — the sibling
+ * expansion below applies to these exactly as it applies to everything else. */
 static const char* const g_fallback_dirs[] = {
-    "/usr/lib64/dri-nonfree",
-    "/usr/lib64/dri-freeworld",
-    "/usr/lib64/dri",
-    "/usr/lib/dri-nonfree",
-    "/usr/lib/dri-freeworld",
-    "/usr/lib/dri",
-    "/usr/lib/x86_64-linux-gnu/dri",
-    "/usr/lib/aarch64-linux-gnu/dri",
-    "/usr/local/lib/dri",
-    NULL,
+    "/usr/lib64/dri", "/usr/lib/dri", "/usr/lib/x86_64-linux-gnu/dri", "/usr/lib/aarch64-linux-gnu/dri", "/usr/local/lib/dri", NULL,
 };
+
+/* The codec-split siblings, in the order Fedora's libva searches them. */
+static const char* const g_sibling_suffixes[] = {"-nonfree", "-freeworld", NULL};
 
 /* ------------------------------------------------------ the search path */
 
@@ -129,11 +115,54 @@ static void dirlist_add(struct dirlist* dl, const char* dir) {
         dl->v[dl->n++] = copy;
 }
 
+/* Adds `dir` preceded by its codec-split siblings.
+ *
+ * Distributions that cannot ship patent-encumbered codecs — Fedora, and
+ * everyone downstream of it — install a codec-stripped driver in `dri/` and let
+ * third-party repositories drop the complete build of the SAME driver, same
+ * version, same vendor string, into `dri-nonfree/` and `dri-freeworld/`. Fedora
+ * expresses the preference in libva's compiled-in driver path:
+ *
+ *     -Ddriverdir="%{_libdir}/dri-nonfree:%{_libdir}/dri-freeworld:%{_libdir}/dri"
+ *
+ * and then, in the same spec file, rewrites libva.pc back to the single plain
+ * directory — "Don't break assumption, set driverdir as one single dir". So
+ * pkg-config reports `/usr/lib64/dri` and libva at runtime searches three
+ * directories with the plain one LAST. Asking libva.pc where the drivers are is
+ * therefore not merely incomplete on such a system; it is answered with the one
+ * directory holding the driver you must not pick. Nothing in the resolved .so
+ * says so afterwards: it initializes, forwards, and reports the same vendor
+ * string, and only H.264, HEVC and VVC are missing.
+ *
+ * Hence: every plain directory this resolver considers, from any source, is
+ * expanded the way Fedora's libva expands its own. A directory that already
+ * names a sibling is taken as given. */
+static void dirlist_add_expanded(struct dirlist* dl, const char* dir) {
+    if (!dir || !dir[0])
+        return;
+
+    const size_t len = strlen(dir);
+    for (size_t i = 0; g_sibling_suffixes[i]; i++) {
+        const size_t slen = strlen(g_sibling_suffixes[i]);
+        if (len >= slen && !strcmp(dir + len - slen, g_sibling_suffixes[i])) {
+            dirlist_add(dl, dir);
+            return;
+        }
+    }
+
+    for (size_t i = 0; g_sibling_suffixes[i]; i++) {
+        char sibling[PATH_MAX];
+        if (snprintf(sibling, sizeof(sibling), "%s%s", dir, g_sibling_suffixes[i]) < (int)sizeof(sibling))
+            dirlist_add(dl, sibling);
+    }
+    dirlist_add(dl, dir);
+}
+
 /* A libva driver *path* is a colon-separated LIST of directories, not one
- * directory — that is true of $LIBVA_DRIVERS_PATH and equally true of the
- * compiled-in default that libva.pc reports as `driverdir`. Treating the list
- * as a single path silently searches a directory that cannot exist, and the
- * search then falls through to whatever generic guess comes next. */
+ * directory — that is true of $LIBVA_DRIVERS_PATH and of the compiled-in
+ * default alike. Treating the list as a single path silently searches a
+ * directory that cannot exist, and the search then falls through to whatever
+ * generic guess comes next. */
 static void dirlist_add_path(struct dirlist* dl, const char* path) {
     if (!path || !path[0])
         return;
@@ -142,7 +171,7 @@ static void dirlist_add_path(struct dirlist* dl, const char* path) {
         return;
     char* save = NULL;
     for (char* tok = strtok_r(copy, ":", &save); tok; tok = strtok_r(NULL, ":", &save))
-        dirlist_add(dl, tok);
+        dirlist_add_expanded(dl, tok);
     free(copy);
 }
 
@@ -159,15 +188,18 @@ static void dirlist_clear(struct dirlist* dl) {
  *                                   normally done by pointing this at the shim's
  *                                   directory, in which case the recursion guard
  *                                   skips it and the rest of the list decides.
- *   3. The libva driverdir this was built against, exactly as libva.pc reports
- *      it — a colon-separated list on any distribution that splits codecs out.
- *   4. The usual locations. */
+ *   3. The libva driverdir this was built against, as reported by libva.pc.
+ *   4. The usual locations.
+ *
+ * Each is a colon-separated path list and is split as one, and every plain
+ * directory in the result is preceded by its codec-split siblings — see
+ * dirlist_add_expanded(), which is where the interesting failure lives. */
 static void build_search_dirs(struct dirlist* dl) {
     dirlist_add_path(dl, getenv("HYPXRVA_REAL_DRIVERS_PATH"));
     dirlist_add_path(dl, getenv("LIBVA_DRIVERS_PATH"));
     dirlist_add_path(dl, HYPXRVA_LIBVA_DRIVERDIR);
     for (size_t i = 0; g_fallback_dirs[i]; i++)
-        dirlist_add(dl, g_fallback_dirs[i]);
+        dirlist_add_expanded(dl, g_fallback_dirs[i]);
 }
 
 size_t hypxrva_driver_search_dirs(char*** out) {
@@ -264,7 +296,7 @@ static void log_search_dirs(void) {
     struct dirlist dl = {{0}, 0};
     build_search_dirs(&dl);
 
-    char   line[1024];
+    char   line[3072];
     size_t at = 0;
     for (size_t i = 0; i < dl.n && at + 1 < sizeof(line); i++) {
         int n = snprintf(line + at, sizeof(line) - at, "%s%s", i ? ":" : "", dl.v[i]);

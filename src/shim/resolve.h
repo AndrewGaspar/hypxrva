@@ -46,11 +46,16 @@ char* hypxrva_resolve_real_driver(int drm_fd, const char* self_path);
  * driverdir this was built against, then the usual locations.
  *
  * Every one of those is a libva driver *path* — a colon-separated list of
- * directories — and is split as one. Distributions that strip patent-encumbered
- * codecs ship the stripped driver in `dri/` and the complete one in
- * `dri-freeworld/`, and express the preference precisely by making libva's
- * driverdir such a list; a resolver that treats it as a single directory finds
- * neither and falls through to a guess.
+ * directories — and is split as one. Every plain directory in the result is then
+ * preceded by its `-nonfree` and `-freeworld` siblings, in that order.
+ *
+ * Distributions that strip patent-encumbered codecs ship the stripped driver in
+ * `dri/` and let third-party repositories drop the complete build of the same
+ * driver into `dri-nonfree/` and `dri-freeworld/`. Fedora builds libva with
+ * driverdir="<libdir>/dri-nonfree:<libdir>/dri-freeworld:<libdir>/dri" and then
+ * rewrites libva.pc to report the plain directory alone — so pkg-config answers
+ * this question with precisely the directory that must not win, and the sibling
+ * expansion is what puts it back.
  *
  * Writes a malloc(3)'d vector of malloc(3)'d strings into `*out` and returns its
  * length; free with hypxrva_free_search_dirs(). Exposed for the tests. */

@@ -169,15 +169,23 @@ TEST_CASE("the recursion guard refuses to load the shim as its own backend") {
 
 /* The Fedora bug, as a unit test.
  *
- * libva's driver path — $LIBVA_DRIVERS_PATH and the compiled-in driverdir alike
- * — is a colon-separated LIST. Fedora sets it to
- * "<libdir>/dri-nonfree:<libdir>/dri-freeworld:<libdir>/dri" so that the
- * complete, patent-encumbered build of a driver (RPM Fusion, in dri-freeworld/)
- * wins over the codec-stripped one Fedora itself ships in dri/. Both are the
- * same driver at the same version with the same vendor string; only the H.264,
- * HEVC and VVC profiles differ. A resolver that treats the list as one directory
- * finds nothing there, falls through to a generic guess, lands on dri/, and
- * hands the caller a driver that silently cannot decode or encode H.264. */
+ * Fedora cannot ship patent-encumbered codecs, so it ships a codec-stripped
+ * driver in dri/ and lets third-party repositories drop the complete build of
+ * the same driver, same version, same vendor string, into dri-nonfree/ and
+ * dri-freeworld/. Its libva.spec builds libva with
+ *
+ *     -Ddriverdir="%{_libdir}/dri-nonfree:%{_libdir}/dri-freeworld:%{_libdir}/dri"
+ *
+ * and then, twelve lines later, rewrites libva.pc back to the single plain
+ * directory — "Don't break assumption, set driverdir as one single dir". So
+ * pkg-config reports /usr/lib64/dri while libva at runtime searches three
+ * directories with that one LAST: the build-time answer to "where are the
+ * drivers" is precisely the directory that must not win. Take it at face value
+ * and you load a driver that initializes, forwards and reports the same vendor
+ * string, and simply has no H.264, HEVC or VVC — decode or encode.
+ *
+ * Hence: split every path list, and expand every plain directory into its
+ * siblings — including, above all, the one pkg-config named. */
 TEST_CASE("the search path is a list of directories, never a colon-joined string") {
     EnvGuard guard;
     setenv("HYPXRVA_REAL_DRIVERS_PATH", "/hypxrva-one:/hypxrva-two", 1);
@@ -191,40 +199,58 @@ TEST_CASE("the search path is a list of directories, never a colon-joined string
         CHECK(d.find(':') == std::string::npos);
     }
 
-    /* Both overrides split, both in order, ours ahead of libva's. */
-    CHECK(index_of(dirs, "/hypxrva-one") == 0);
-    CHECK(index_of(dirs, "/hypxrva-two") == 1);
-    CHECK(index_of(dirs, "/libva-one") == 2);
-    CHECK(index_of(dirs, "/libva-two") == 3);
-
-    /* Every component of the libva driverdir this was built against is present
-     * as a directory of its own. */
-    for (const auto& component : split_colons(HYPXRVA_LIBVA_DRIVERDIR)) {
-        CAPTURE(component);
-        CHECK(index_of(dirs, component) >= 0);
-    }
-
-    /* And among the built-in guesses the codec-complete sibling is searched
-     * before the stripped one, exactly as libva orders them where both exist.
-     * A directory the build-time driverdir named itself is exempt: that list is
-     * authoritative and already in libva's own order. */
-    const std::vector<std::string> driverdir = split_colons(HYPXRVA_LIBVA_DRIVERDIR);
-    for (const char* base : {"/usr/lib64", "/usr/lib"}) {
-        const std::string plain_dir = std::string(base) + "/dri";
-        if (std::find(driverdir.begin(), driverdir.end(), plain_dir) != driverdir.end())
-            continue;
-        const long freeworld = index_of(dirs, std::string(base) + "/dri-freeworld");
-        const long plain     = index_of(dirs, plain_dir);
-        CAPTURE(base);
+    /* Every plain directory, whatever named it, is preceded by its siblings in
+     * libva's order. */
+    auto check_siblings = [&](const std::string& plain) {
+        CAPTURE(plain);
+        const long nonfree   = index_of(dirs, plain + "-nonfree");
+        const long freeworld = index_of(dirs, plain + "-freeworld");
+        const long at        = index_of(dirs, plain);
+        CHECK(nonfree >= 0);
         CHECK(freeworld >= 0);
-        CHECK(plain >= 0);
-        CHECK(freeworld < plain);
-    }
+        CHECK(at >= 0);
+        CHECK(nonfree < freeworld);
+        CHECK(freeworld < at);
+    };
+
+    /* Both overrides split, both in order, ours ahead of libva's. */
+    CHECK(index_of(dirs, "/hypxrva-one-nonfree") == 0);
+    CHECK(index_of(dirs, "/hypxrva-one-freeworld") == 1);
+    CHECK(index_of(dirs, "/hypxrva-one") == 2);
+    check_siblings("/hypxrva-two");
+    check_siblings("/libva-one");
+    check_siblings("/libva-two");
+    CHECK(index_of(dirs, "/hypxrva-two") < index_of(dirs, "/libva-one-nonfree"));
+
+    /* The build-time driverdir: present, and — the case that escaped the first
+     * fix — behind its own siblings, not ahead of everything. */
+    for (const auto& component : split_colons(HYPXRVA_LIBVA_DRIVERDIR))
+        check_siblings(component);
+
+    /* And the built-in guesses. */
+    check_siblings("/usr/lib64/dri");
+    check_siblings("/usr/lib/dri");
+
+    /* A directory that already names a sibling is taken as given, never
+     * expanded again. */
+    CHECK(index_of(dirs, "/usr/lib64/dri-nonfree-nonfree") < 0);
+    CHECK(index_of(dirs, "/usr/lib64/dri-freeworld-nonfree") < 0);
 
     /* Listed once each, however many sources name them. */
     std::vector<std::string> sorted = dirs;
     std::sort(sorted.begin(), sorted.end());
     CHECK(std::adjacent_find(sorted.begin(), sorted.end()) == sorted.end());
+}
+
+TEST_CASE("a directory that already names a codec-split sibling is taken as given") {
+    EnvGuard guard;
+    setenv("HYPXRVA_REAL_DRIVERS_PATH", "/opt/dri-nonfree:/opt/dri-freeworld", 1);
+
+    const std::vector<std::string> dirs = search_dirs();
+    CHECK(index_of(dirs, "/opt/dri-nonfree") == 0);
+    CHECK(index_of(dirs, "/opt/dri-freeworld") == 1);
+    CHECK(index_of(dirs, "/opt/dri-nonfree-nonfree") < 0);
+    CHECK(index_of(dirs, "/opt/dri-freeworld-freeworld") < 0);
 }
 
 TEST_CASE("LIBVA_DRIVERS_PATH is searched, but cannot make the shim load itself") {

@@ -271,16 +271,34 @@ searched in this order, de-duplicated, first hit wins:
 3. the libva `driverdir` this was built against, from `libva.pc`
 4. the usual locations
 
-**Every one of those is a colon-separated *list*, and is split as one.** This is
-not pedantry. Distributions that cannot ship patent-encumbered codecs — Fedora,
-and everyone downstream of it — install a codec-stripped driver in `dri/`, let a
-third-party repository drop the complete build of the *same driver at the same
-version with the same vendor string* into `dri-freeworld/`, and express the
-preference by setting libva's `driverdir` to
-`<libdir>/dri-nonfree:<libdir>/dri-freeworld:<libdir>/dri`. Search `dri/` first
-there and everything initializes, forwards and reports normally while H.264,
-HEVC and VVC — decode *and* encode — simply do not exist. There is no error to
-find; the profiles are just absent.
+Every one of those is a colon-separated *list*, and is split as one. Then **every
+plain directory in the result is preceded by its `-nonfree` and `-freeworld`
+siblings**, in that order.
+
+That second rule is the one with a story. Distributions that cannot ship
+patent-encumbered codecs — Fedora, and everyone downstream of it — install a
+codec-stripped driver in `dri/` and let third-party repositories drop the
+complete build of the *same driver at the same version with the same vendor
+string* into `dri-nonfree/` and `dri-freeworld/`. Fedora's `libva.spec` builds
+libva with
+
+```
+-Ddriverdir="%{_libdir}/dri-nonfree:%{_libdir}/dri-freeworld:%{_libdir}/dri"
+```
+
+and then, twelve lines later:
+
+```
+# Don't break assumption, set driverdir as one single dir
+sed -i -e 's|driverdir=.*|driverdir=%{_libdir}/dri|' .../libva.pc
+```
+
+So `pkg-config --variable=driverdir libva` answers `/usr/lib64/dri`, while libva
+at runtime searches three directories with that one **last**. The build-time
+answer to "where are the VA drivers" is, on such a system, precisely the
+directory that must not win — and taking it at face value costs H.264, HEVC and
+VVC, decode *and* encode. There is no error to find: the driver initializes,
+forwards, and reports the same vendor string. The profiles are simply absent.
 
 `HYPXRVA_LOG=1` prints the search path and the resolved `.so` before anything
 else, and the end-to-end matrix asserts, by inode, that the shim forwards to the
@@ -369,8 +387,9 @@ ctest --test-dir build --output-on-failure
 - `hypxrva_tests` — the watcher's state machine against synthetic socket2
   streams (v1/v2 events, commas in descriptions, `FALLBACK`, full don/doff
   cycles, initial sync, stale-flag recovery), the flag file contract and its
-  cache TTL, and driver resolution — the recursion guard, and that every source
-  of search directories is split as the colon-separated path list it is.
+  cache TTL, and driver resolution — the recursion guard, that every source of
+  search directories is split as the colon-separated path list it is, and that
+  every plain directory in the result is preceded by its codec-split siblings.
 - `hypxrva_watcher_e2e` (`tests/watcher-e2e.sh`) — the real watcher binary
   against a fake compositor that owns both sockets and plays a scripted event
   timeline: stale-flag recovery on startup, gate open/close on both event

@@ -33,7 +33,9 @@ bool hypxrva_log_enabled(void) {
 }
 
 static void emit(const char* fmt, va_list ap) {
-    char line[1024];
+    /* Generous, because the one line that most needs to survive intact is the
+     * shim's driver search path — a couple of dozen directories. */
+    char line[4096];
     int  n = snprintf(line, sizeof(line), "%s: ", g_tag);
     if (n < 0 || (size_t)n >= sizeof(line))
         return;
