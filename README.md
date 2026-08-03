@@ -259,6 +259,33 @@ A linker version script exports the init ladder and nothing else — the shim is
 dlopen'd into Chrome's GPU process, and nothing else it links has any business
 being visible there.
 
+### Finding the real driver
+
+Selecting the shim with `LIBVA_DRIVER_NAME=hypxr` destroys libva's own driver
+auto-detection for the process, so the shim has to reproduce it. Directories are
+searched in this order, de-duplicated, first hit wins:
+
+1. `$HYPXRVA_REAL_DRIVERS_PATH` — ours, for tests and for rescue
+2. `$LIBVA_DRIVERS_PATH` — libva's own override, which normally names the shim's
+   own directory and is skipped by the recursion guard
+3. the libva `driverdir` this was built against, from `libva.pc`
+4. the usual locations
+
+**Every one of those is a colon-separated *list*, and is split as one.** This is
+not pedantry. Distributions that cannot ship patent-encumbered codecs — Fedora,
+and everyone downstream of it — install a codec-stripped driver in `dri/`, let a
+third-party repository drop the complete build of the *same driver at the same
+version with the same vendor string* into `dri-freeworld/`, and express the
+preference by setting libva's `driverdir` to
+`<libdir>/dri-nonfree:<libdir>/dri-freeworld:<libdir>/dri`. Search `dri/` first
+there and everything initializes, forwards and reports normally while H.264,
+HEVC and VVC — decode *and* encode — simply do not exist. There is no error to
+find; the profiles are just absent.
+
+`HYPXRVA_LOG=1` prints the search path and the resolved `.so` before anything
+else, and the end-to-end matrix asserts, by inode, that the shim forwards to the
+same file libva itself opens.
+
 ### Which calls are intercepted, and why each one
 
 | call | with the gate closed |
@@ -342,7 +369,8 @@ ctest --test-dir build --output-on-failure
 - `hypxrva_tests` — the watcher's state machine against synthetic socket2
   streams (v1/v2 events, commas in descriptions, `FALLBACK`, full don/doff
   cycles, initial sync, stale-flag recovery), the flag file contract and its
-  cache TTL, and driver resolution including the recursion guard.
+  cache TTL, and driver resolution — the recursion guard, and that every source
+  of search directories is split as the colon-separated path list it is.
 - `hypxrva_watcher_e2e` (`tests/watcher-e2e.sh`) — the real watcher binary
   against a fake compositor that owns both sockets and plays a scripted event
   timeline: stale-flag recovery on startup, gate open/close on both event
@@ -352,7 +380,8 @@ ctest --test-dir build --output-on-failure
   cleanup. `XDG_RUNTIME_DIR` is redirected into a scratch tree, so it cannot
   see a live session.
 - `hypxrva_gpu_matrix` (`scripts/validate.sh`) — the end-to-end matrix against a
-  real GPU: entrypoint lists A/B'd against the stock driver, decode refused at
+  real GPU: the shim proven by inode to forward to the same `.so` libva itself
+  opens, entrypoint lists A/B'd against the stock driver, decode refused at
   each of the three interception points, **encode created successfully with the
   gate closed**, ffmpeg hardware decode falling back cleanly, ffmpeg VAAPI
   encode succeeding with the gate closed, and the kill switch. Every command
@@ -375,7 +404,7 @@ hypxrva-watcher --dry-run --flag-path /tmp/hypxrva-observe
 | variable | used by | meaning |
 | --- | --- | --- |
 | `LIBVA_DRIVER_NAME=hypxr` | libva | selects the shim |
-| `LIBVA_DRIVERS_PATH` | libva | directory containing `hypxr_drv_video.so` |
+| `LIBVA_DRIVERS_PATH` | libva, shim | directory containing `hypxr_drv_video.so`; also searched for the real driver, minus the shim itself |
 | `HYPXRVA_FLAG_PATH` | both | override the flag file path (tests, dry runs) |
 | `HYPXRVA_CACHE_MS` | shim | flag-existence cache TTL, default 20, max 1000 |
 | `HYPXRVA_REAL_DRIVER` | shim | real driver, by name (`radeonsi`) or by path |

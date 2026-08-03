@@ -85,9 +85,123 @@ static const char* const* candidates_for_kernel_driver(const char* kdrv) {
 
 static const char* const g_all_candidates[] = {"radeonsi", "iHD", "i965", "r600", "nouveau", "nvidia", "virtio_gpu", NULL};
 
-static const char* const g_default_dirs[] = {
-    HYPXRVA_LIBVA_DRIVERDIR, "/usr/lib/dri", "/usr/lib64/dri", "/usr/lib/x86_64-linux-gnu/dri", "/usr/local/lib/dri", "/usr/lib/aarch64-linux-gnu/dri", NULL,
+/* Last-resort directories, used only for what the build-time libva driverdir
+ * and the environment did not already name.
+ *
+ * The `-freeworld` and `-nonfree` siblings are not decoration. Distributions
+ * that cannot ship patent-encumbered codecs (Fedora, and everyone downstream of
+ * it) install a codec-stripped driver in `dri/` and let a third-party repository
+ * drop the full-fat build of the SAME driver, same version, same vendor string,
+ * into `dri-freeworld/` — then point libva's driverdir at the list, freeworld
+ * first. Search `dri/` first there and you load a driver that quietly has no
+ * H.264, no HEVC and no VVC. They are ordered ahead of the plain directory here
+ * for the same reason libva orders them that way. */
+static const char* const g_fallback_dirs[] = {
+    "/usr/lib64/dri-nonfree",
+    "/usr/lib64/dri-freeworld",
+    "/usr/lib64/dri",
+    "/usr/lib/dri-nonfree",
+    "/usr/lib/dri-freeworld",
+    "/usr/lib/dri",
+    "/usr/lib/x86_64-linux-gnu/dri",
+    "/usr/lib/aarch64-linux-gnu/dri",
+    "/usr/local/lib/dri",
+    NULL,
 };
+
+/* ------------------------------------------------------ the search path */
+
+#define HYPXRVA_MAX_SEARCH_DIRS 64
+
+struct dirlist {
+    char*  v[HYPXRVA_MAX_SEARCH_DIRS];
+    size_t n;
+};
+
+static void dirlist_add(struct dirlist* dl, const char* dir) {
+    if (!dir || !dir[0] || dl->n >= HYPXRVA_MAX_SEARCH_DIRS)
+        return;
+    for (size_t i = 0; i < dl->n; i++)
+        if (!strcmp(dl->v[i], dir))
+            return; /* already queued, earlier and therefore at higher priority */
+    char* copy = strdup(dir);
+    if (copy)
+        dl->v[dl->n++] = copy;
+}
+
+/* A libva driver *path* is a colon-separated LIST of directories, not one
+ * directory — that is true of $LIBVA_DRIVERS_PATH and equally true of the
+ * compiled-in default that libva.pc reports as `driverdir`. Treating the list
+ * as a single path silently searches a directory that cannot exist, and the
+ * search then falls through to whatever generic guess comes next. */
+static void dirlist_add_path(struct dirlist* dl, const char* path) {
+    if (!path || !path[0])
+        return;
+    char* copy = strdup(path);
+    if (!copy)
+        return;
+    char* save = NULL;
+    for (char* tok = strtok_r(copy, ":", &save); tok; tok = strtok_r(NULL, ":", &save))
+        dirlist_add(dl, tok);
+    free(copy);
+}
+
+static void dirlist_clear(struct dirlist* dl) {
+    for (size_t i = 0; i < dl->n; i++)
+        free(dl->v[i]);
+    dl->n = 0;
+}
+
+/* The ordered, de-duplicated directory list, most authoritative first:
+ *
+ *   1. $HYPXRVA_REAL_DRIVERS_PATH — ours, for tests and for rescue.
+ *   2. $LIBVA_DRIVERS_PATH        — libva's own override. Selecting the shim is
+ *                                   normally done by pointing this at the shim's
+ *                                   directory, in which case the recursion guard
+ *                                   skips it and the rest of the list decides.
+ *   3. The libva driverdir this was built against, exactly as libva.pc reports
+ *      it — a colon-separated list on any distribution that splits codecs out.
+ *   4. The usual locations. */
+static void build_search_dirs(struct dirlist* dl) {
+    dirlist_add_path(dl, getenv("HYPXRVA_REAL_DRIVERS_PATH"));
+    dirlist_add_path(dl, getenv("LIBVA_DRIVERS_PATH"));
+    dirlist_add_path(dl, HYPXRVA_LIBVA_DRIVERDIR);
+    for (size_t i = 0; g_fallback_dirs[i]; i++)
+        dirlist_add(dl, g_fallback_dirs[i]);
+}
+
+size_t hypxrva_driver_search_dirs(char*** out) {
+    if (!out)
+        return 0;
+    *out = NULL;
+
+    struct dirlist dl = {{0}, 0};
+    build_search_dirs(&dl);
+    if (dl.n == 0)
+        return 0;
+
+    char** v = calloc(dl.n, sizeof(*v));
+    if (!v) {
+        dirlist_clear(&dl);
+        return 0;
+    }
+    for (size_t i = 0; i < dl.n; i++)
+        v[i] = dl.v[i]; /* ownership moves to the caller */
+    const size_t n = dl.n;
+    dl.n           = 0;
+    *out           = v;
+    return n;
+}
+
+void hypxrva_free_search_dirs(char** dirs, size_t n) {
+    if (!dirs)
+        return;
+    for (size_t i = 0; i < n; i++)
+        free(dirs[i]);
+    free(dirs);
+}
+
+/* ---------------------------------------------------------- the search */
 
 /* True when `path` and `self` name the same file. */
 static int same_file(const char* path, const char* self) {
@@ -114,39 +228,15 @@ static char* try_candidate(const char* dir, const char* name, const char* self_p
 
 /* Calls `fn` for every search directory, stopping at the first non-NULL result. */
 static char* for_each_dir(char* (*fn)(const char* dir, void* user), void* user) {
-    const char* env = getenv("HYPXRVA_REAL_DRIVERS_PATH");
-    if (env && env[0]) {
-        char* copy = strdup(env);
-        if (copy) {
-            char* save = NULL;
-            for (char* tok = strtok_r(copy, ":", &save); tok; tok = strtok_r(NULL, ":", &save)) {
-                if (!tok[0])
-                    continue;
-                char* got = fn(tok, user);
-                if (got) {
-                    free(copy);
-                    return got;
-                }
-            }
-            free(copy);
-        }
-    }
+    struct dirlist dl = {{0}, 0};
+    build_search_dirs(&dl);
 
-    for (size_t i = 0; g_default_dirs[i]; i++) {
-        /* Skip duplicates of an earlier entry (HYPXRVA_LIBVA_DRIVERDIR is very
-         * often /usr/lib/dri as well). */
-        int dup = 0;
-        for (size_t j = 0; j < i; j++)
-            if (!strcmp(g_default_dirs[i], g_default_dirs[j]))
-                dup = 1;
-        if (dup)
-            continue;
+    char* got = NULL;
+    for (size_t i = 0; i < dl.n && !got; i++)
+        got = fn(dl.v[i], user);
 
-        char* got = fn(g_default_dirs[i], user);
-        if (got)
-            return got;
-    }
-    return NULL;
+    dirlist_clear(&dl);
+    return got;
 }
 
 struct name_search {
@@ -164,7 +254,32 @@ static char* search_names_in_dir(const char* dir, void* user) {
     return NULL;
 }
 
+/* One line naming every directory the search will visit. Cheap, and the
+ * difference between "the shim loaded the wrong driver" being a five-minute
+ * diagnosis and a five-day one. */
+static void log_search_dirs(void) {
+    if (!hypxrva_log_enabled())
+        return;
+
+    struct dirlist dl = {{0}, 0};
+    build_search_dirs(&dl);
+
+    char   line[1024];
+    size_t at = 0;
+    for (size_t i = 0; i < dl.n && at + 1 < sizeof(line); i++) {
+        int n = snprintf(line + at, sizeof(line) - at, "%s%s", i ? ":" : "", dl.v[i]);
+        if (n < 0 || (size_t)n >= sizeof(line) - at)
+            break;
+        at += (size_t)n;
+    }
+    line[at] = '\0';
+    hypxrva_logf("driver search path: %s", line);
+    dirlist_clear(&dl);
+}
+
 char* hypxrva_resolve_real_driver(int drm_fd, const char* self_path) {
+    log_search_dirs();
+
     /* 1. Explicit override. */
     const char* forced = getenv("HYPXRVA_REAL_DRIVER");
     if (forced && forced[0]) {

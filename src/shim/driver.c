@@ -311,6 +311,12 @@ static VAStatus hypxrva_init(VADriverContextP ctx, int requested_minor) {
         return VA_STATUS_ERROR_UNIMPLEMENTED;
     }
 
+    /* Logged before the dlopen, on its own line, in a fixed format: which .so we
+     * picked is the single most important fact about a shimmed session, it has
+     * to survive an init that then fails, and scripts/validate.sh asserts on it
+     * that we picked the same file libva itself would have opened. */
+    hypxrva_logf("real driver: %s", real);
+
     void* handle = dlopen(real, RTLD_NOW | RTLD_LOCAL);
     if (!handle) {
         hypxrva_warnf("dlopen(%s) failed: %s", real, dlerror());

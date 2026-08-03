@@ -17,6 +17,7 @@
  */
 
 #include <fcntl.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +33,32 @@
 static void quiet_message(void* ctx, const char* msg) {
     (void)ctx;
     (void)msg;
+}
+
+/* libva announces its driver search on the info channel:
+ *
+ *   Trying to open /usr/lib64/dri-freeworld/iHD_drv_video.so
+ *   Found init function __vaDriverInit_1_23
+ *
+ * — one "Trying to open" per candidate, and the "Found init function" that
+ * follows marks the one that took. Which file libva itself resolves is the
+ * baseline the shim's own choice has to match, so it is echoed on stdout as a
+ * single stable line and everything else stays quiet. */
+static char g_last_open_attempt[PATH_MAX];
+
+static void driver_message(void* ctx, const char* msg) {
+    (void)ctx;
+    if (!msg)
+        return;
+
+    const char* trying = strstr(msg, "Trying to open ");
+    if (trying) {
+        snprintf(g_last_open_attempt, sizeof(g_last_open_attempt), "%s", trying + strlen("Trying to open "));
+        g_last_open_attempt[strcspn(g_last_open_attempt, "\r\n")] = '\0';
+        return;
+    }
+    if (strstr(msg, "Found init function") && g_last_open_attempt[0])
+        printf("driver-so: %s\n", g_last_open_attempt);
 }
 
 static bool is_encode(VAEntrypoint e) {
@@ -75,7 +102,7 @@ int main(int argc, char** argv) {
     /* libva's own chatter would drown the evidence these runs are meant to
      * produce; the VA_STATUS values are what matter. */
     vaSetErrorCallback(dpy, quiet_message, NULL);
-    vaSetInfoCallback(dpy, quiet_message, NULL);
+    vaSetInfoCallback(dpy, driver_message, NULL);
 
     int      major = 0, minor = 0;
     VAStatus st = vaInitialize(dpy, &major, &minor);

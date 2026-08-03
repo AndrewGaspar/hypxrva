@@ -11,6 +11,7 @@
 #define HYPXRVA_RESOLVE_H
 
 #include <stddef.h>
+#include <stdlib.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -33,13 +34,28 @@ char* hypxrva_kernel_driver_name(int drm_fd, char* out, size_t out_size);
  *      candidates (amdgpu -> radeonsi, i915 -> iHD/i965, ...).
  *   3. Every known candidate, in order, in every search directory.
  *
- * Search directories: $HYPXRVA_REAL_DRIVERS_PATH (colon separated), then the
- * libva driverdir this was built against, then the usual multiarch locations.
- * `self_path` (may be NULL) is the shim's own .so path; any candidate that
- * resolves to it is skipped, so the shim can never load itself.
+ * Search directories: see hypxrva_driver_search_dirs(). `self_path` (may be
+ * NULL) is the shim's own .so path; any candidate that resolves to it is
+ * skipped, so the shim can never load itself.
  *
  * Returns a malloc(3)'d string the caller frees. */
 char* hypxrva_resolve_real_driver(int drm_fd, const char* self_path);
+
+/* The ordered, de-duplicated list of directories the resolver searches:
+ * $HYPXRVA_REAL_DRIVERS_PATH, then $LIBVA_DRIVERS_PATH, then the libva
+ * driverdir this was built against, then the usual locations.
+ *
+ * Every one of those is a libva driver *path* — a colon-separated list of
+ * directories — and is split as one. Distributions that strip patent-encumbered
+ * codecs ship the stripped driver in `dri/` and the complete one in
+ * `dri-freeworld/`, and express the preference precisely by making libva's
+ * driverdir such a list; a resolver that treats it as a single directory finds
+ * neither and falls through to a guess.
+ *
+ * Writes a malloc(3)'d vector of malloc(3)'d strings into `*out` and returns its
+ * length; free with hypxrva_free_search_dirs(). Exposed for the tests. */
+size_t hypxrva_driver_search_dirs(char*** out);
+void   hypxrva_free_search_dirs(char** dirs, size_t n);
 
 #ifdef __cplusplus
 }

@@ -132,6 +132,30 @@ fi
 ok "shim initializes and forwards to the real driver"
 note "$(grep '^vendor:' "$WORK/shim-open.txt")"
 
+# Which .so the shim forwards to is decided before it does anything else, and
+# everything downstream is a property of that file. libva's own pick — reported
+# by the probe from libva's info channel — is the ground truth: on a
+# distribution that ships a codec-stripped driver in dri/ and the complete build
+# of the same version in dri-freeworld/, resolving the wrong one costs the whole
+# H.264/HEVC/VVC profile set with no error anywhere. Compared by inode, because
+# /usr/lib/dri and /usr/lib64/dri are the same directory on a merged-usr system.
+libva_pick="$(sed -n 's/^driver-so: //p' "$WORK/bare.txt" | tail -1)"
+shim_pick="$(sed -n 's/^hypxrva: real driver: //p' "$WORK/shim-open.err" | tail -1)"
+
+if [[ -z "$libva_pick" ]]; then
+    note "libva did not report the driver it opened — skipping the identity check"
+elif [[ -z "$shim_pick" ]]; then
+    bad "the shim did not log which real driver it forwards to"
+elif [[ "$libva_pick" -ef "$shim_pick" ]]; then
+    ok "shim forwards to the same .so libva itself opens"
+    note "$shim_pick"
+else
+    bad "shim forwards to a DIFFERENT driver than libva would have opened"
+    note "libva: $libva_pick"
+    note "shim:  $shim_pick"
+    note "$(grep -m1 '^hypxrva: driver search path:' "$WORK/shim-open.err")"
+fi
+
 if diff -q <(entrypoints_of "$WORK/bare.txt") <(entrypoints_of "$WORK/shim-open.txt") >/dev/null; then
     ok "flag absent: entrypoint list is byte-identical to the stock driver"
     note "$(grep '^summary:' "$WORK/bare.txt")"
